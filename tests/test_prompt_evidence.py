@@ -22,6 +22,47 @@ def test_opengenes_decrease_option_b():
     assert out["suggested_letter"] in ("A", "B", None)
     # motor/apoptosis cues lean decrease → B when A=increase B=decrease
     assert out["option_map"]["decrease_letter"] == "B"
+    # Options must not count as both explicit increase and decrease
+    assert not (
+        out["totals"]["explicit_decrease_with_age"]
+        and out["totals"]["explicit_increase_with_age"]
+    )
+
+
+def test_opengenes_options_not_evidence():
+    text = (
+        "Model organism data:\nNo model organism data available for this gene.\n"
+        "GO term annotations:\n"
+        "This gene has molecular functions including cytoskeletal motor activity, "
+        "microtubule binding, ATP hydrolysis activity; participates in apoptotic process.\n"
+        "PPI network:\nThis gene interacts with KIF1A in humans.\n"
+        "Protein Atlas expression:\nMost expressed in brain.\n"
+        "In CD8+ T cells of humans between ages 23 and 65 years, Gene X mRNA:\n"
+        "Options: A. decreases with age B. increases with age"
+    )
+    out = PE.run("opengenes-masked", text)
+    assert out["status"] == "ok"
+    assert out["version"] == 3
+    assert out["totals"]["explicit_decrease_with_age"] is False
+    assert out["totals"]["explicit_increase_with_age"] is False
+    assert not out["segments"]["functional_annotations"].get("empty")
+    assert out["suggested_letter"] in ("A", "B")
+    assert out["confidence"] in ("medium", "high")
+
+
+def test_opengenes_animal_between_ages_before_verb():
+    text = (
+        "Animal model evidence:\n"
+        "In the brain of rhesus monkeys between ages 5 and 31 years, "
+        "a gene decreased gene expression by 43.0%.\n"
+        "Functional annotations: metal ion binding.\n"
+        "Options: A. decreases with age B. increases with age"
+    )
+    out = PE.run("opengenes-masked", text)
+    assert out["totals"]["explicit_decrease_with_age"] is True
+    assert out["totals"]["explicit_increase_with_age"] is False
+    assert out["suggested_letter"] == "A"
+    assert out["confidence"] == "high"
 
 
 def test_synergyage_additive():
