@@ -38,13 +38,60 @@ _INC_CUES = (
 )
 
 
+# LongevityBench / OpenGenes card titles vary; keep first non-empty match.
+_SECTION_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "animal_model": (
+        "Animal model evidence",
+        "Model organism data",
+        "Animal model data",
+    ),
+    "interaction_partners": (
+        "Interaction partners",
+        "PPI network",
+        "Protein-protein interactions",
+        "Protein–protein interactions",
+    ),
+    "functional_annotations": (
+        "Functional annotations",
+        "GO term annotations",
+        "GO terms",
+    ),
+    "tissue_expression": (
+        "Tissue expression data",
+        "Protein Atlas expression",
+        "Tissue expression",
+    ),
+}
+
+_NEXT_SECTION = (
+    r"\n(?:Animal model evidence|Model organism data|Animal model data|"
+    r"Interaction partners|PPI network|Protein-protein interactions|Protein–protein interactions|"
+    r"Functional annotations|GO term annotations|GO terms|"
+    r"Tissue expression data|Protein Atlas expression|Tissue expression|"
+    r"Options:)\s*"
+)
+
+
 def _section(text: str, title: str) -> str:
     m = re.search(
-        rf"{re.escape(title)}\s*:\s*(.*?)(?=\n[A-Z][^\n]{{0,40}}:\s|\nOptions:|\Z)",
+        rf"{re.escape(title)}\s*:\s*(.*?)(?={_NEXT_SECTION}|\Z)",
         text,
         re.I | re.S,
     )
     return m.group(1).strip() if m else ""
+
+
+def _section_any(text: str, titles: Tuple[str, ...]) -> str:
+    for title in titles:
+        blob = _section(text, title)
+        if blob:
+            return blob
+    return ""
+
+
+def _strip_options(text: str) -> str:
+    """Drop the A/B choice line so 'decreases with age' in Options is not evidence."""
+    return re.split(r"\nOptions:\s*", text, maxsplit=1, flags=re.I)[0]
 
 
 def _option_letters_opengenes(text: str) -> Tuple[str, str]:
@@ -55,6 +102,36 @@ def _option_letters_opengenes(text: str) -> Tuple[str, str]:
     return "A", "B"
 
 
+def _explicit_age_direction(body: str) -> Tuple[bool, bool]:
+    """Narrative age-direction only (Options already stripped)."""
+    # "decreased … with age / between ages" OR "between ages … decreased"
+    dec = bool(
+        re.search(
+            r"(decreased|decreases|reduction|down-?regulat\w*).{0,80}(with age|between ages)",
+            body,
+            re.I,
+        )
+        or re.search(
+            r"(with age|between ages).{0,80}(decreased|decreases|reduction|down-?regulat\w*)",
+            body,
+            re.I,
+        )
+    )
+    inc = bool(
+        re.search(
+            r"(increased|increases|elevation|up-?regulat\w*).{0,80}(with age|between ages)",
+            body,
+            re.I,
+        )
+        or re.search(
+            r"(with age|between ages).{0,80}(increased|increases|elevation|up-?regulat\w*)",
+            body,
+            re.I,
+        )
+    )
+    return dec, inc
+
+
 def _pathway_scores(blob: str) -> Tuple[float, float, List[str], List[str]]:
     low = blob.lower()
     inc_hits = [k for k in _PATHWAY_INC if k in low]
@@ -63,23 +140,17 @@ def _pathway_scores(blob: str) -> Tuple[float, float, List[str], List[str]]:
 
 
 def opengenes_masked(text: str) -> Dict[str, Any]:
-    """v2: segment scores + pathway priors; multi-segment agreement required."""
-    animal = _section(text, "Animal model evidence")
-    partners = _section(text, "Interaction partners")
-    funcs = _section(text, "Functional annotations")
-    tissue = _section(text, "Tissue expression data")
-    # Remainder often has the age question
-    rest = text
+    """v3: section title aliases + ignore Options when scoring explicit age direction."""
+    animal = _section_any(text, _SECTION_ALIASES["animal_model"])
+    partners = _section_any(text, _SECTION_ALIASES["interaction_partners"])
+    funcs = _section_any(text, _SECTION_ALIASES["functional_annotations"])
+    tissue = _section_any(text, _SECTION_ALIASES["tissue_expression"])
+    body = _strip_options(text)
 
     has_animal = bool(animal) and not re.search(
         r"no model organism data available", animal, re.I
     )
-    explicit_dec = bool(
-        re.search(r"(decreased|decreases|reduction|down).{0,60}(with age|between ages)", rest, re.I)
-    )
-    explicit_inc = bool(
-        re.search(r"(increased|increases|elevation|up).{0,60}(with age|between ages)", rest, re.I)
-    )
+    explicit_dec, explicit_inc = _explicit_age_direction(body)
 
     segments: Dict[str, Dict[str, Any]] = {}
     score_inc = score_dec = 0.0
@@ -161,9 +232,13 @@ def opengenes_masked(text: str) -> Dict[str, Any]:
     return {
         "kind": "opengenes-masked",
         "status": "ok",
-        "version": 2,
+        "version": 3,
         "provided_by": "longevity-analyst prompt-evidence",
-        "note": "Prompt text only (segmented). Do not query OpenGenes. Masked Gene X stays masked.",
+        "note": (
+            "Prompt text only (segmented; title aliases). "
+            "Options line is not age-direction evidence. "
+            "Do not query OpenGenes. Masked Gene X stays masked."
+        ),
         "has_animal_model": has_animal,
         "segments": segments,
         "totals": {
